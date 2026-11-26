@@ -53,7 +53,6 @@ static class Daemon
         if (File.Exists(Path.Combine(Paths.Home, "icons-hidden-by-scan")))
             try { Process.Start(new ProcessStartInfo(Path.Combine(Paths.ExeDir, "glyph.exe"), "restore-icons") { UseShellExecute = false, CreateNoWindow = true })?.WaitForExit(5000); } catch { }
 
-        try { var p = File.ReadAllText(PendingFile).Trim(); if (File.Exists(p)) pendingStill = p; } catch { }
         host = new WallpaperHost(cfg, GetAnimation) { OnSnapshot = QueueStill };
         host.Start();
         CreateTray();
@@ -66,7 +65,6 @@ static class Daemon
             N.TranslateMessage(ref msg);
             N.DispatchMessage(ref msg);
         }
-        FlushDesktopStill(true);   // quitting: the desktop shows the Windows wallpaper from now on
         host.Stop();
         RemoveTray();
         return 0;
@@ -199,37 +197,39 @@ static class Daemon
     }
 
     // ---------- the still as real Windows wallpaper ----------
-    // A new look gives a new still. The lock screen and the saved per-desktop wallpapers take it right
-    // away (nothing visible changes), a second after the last switch so fast clicking does not queue work.
-    // The visible desktop wallpaper waits until the desktop is off screen (lock, log off, quit): setting it
-    // makes Windows fade the old picture into the new one on top of the live wallpaper.
+    // Like Wallpaper Engine: the real Windows wallpaper is always a still of what glyph shows. Task view,
+    // the lock screen, the moment before glyph starts and the desktop after quitting all show the same
+    // picture. It is set a second after the last switch, so fast clicking does not queue work. Windows
+    // briefly lays the new picture over glyph while it changes; it is the same picture, so nothing shows.
     static string pendingStill;
     static Timer stillTimer;
-    static string PendingFile => Path.Combine(Paths.Home, "wallpaper.pending");
 
     static void QueueStill(string path)
     {
         SetPendingStill(path);
         stillTimer ??= new Timer(_ =>
         {
-            string p; lock (gate) p = pendingStill;
-            if (p != null) RunHelper("apply-wallpaper", $"\"{p}\" --lock");
+            string p; lock (gate) { p = pendingStill; pendingStill = null; }
+            if (p != null && File.Exists(p)) { ownChangeUntil = DateTime.UtcNow.AddSeconds(5); host.Guard(4); RunHelper("apply-wallpaper", $"\"{p}\""); }
         });
         stillTimer.Change(1000, Timeout.Infinite);
     }
 
-    static void SetPendingStill(string path)
-    {
-        lock (gate) pendingStill = path;
-        try { if (path != null) File.WriteAllText(PendingFile, path); else File.Delete(PendingFile); } catch { }
-    }
+    static void SetPendingStill(string path) { lock (gate) pendingStill = path; }
 
-    static void FlushDesktopStill(bool wait)
+    // The user picked a wallpaper in Windows' own settings while glyph runs: glyph does not fight it.
+    // The picture becomes "the user's own" that comes back when glyph is turned off.
+    static DateTime ownChangeUntil;
+    static void OnWallpaperChangedBySomeone()
     {
-        string p; lock (gate) p = pendingStill;
-        if (p == null || !File.Exists(p)) return;
-        SetPendingStill(null);
-        RunHelper("apply-wallpaper", $"\"{p}\" --desktop", wait);
+        if (DateTime.UtcNow < ownChangeUntil) return;   // that was glyph itself
+        var sb = new StringBuilder(520);
+        N.SystemParametersInfo(0x73 /*SPI_GETDESKWALLPAPER*/, 520, sb, 0);
+        string now = sb.ToString();
+        if (now.StartsWith(Paths.Home, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(now).StartsWith("wallpaper-")) return;   // one of glyph's stills
+        if (Path.GetFileName(now).StartsWith("TranscodedWallpaper", StringComparison.OrdinalIgnoreCase)) return;   // windows' cached copy, mid-change
+        Log("wallpaper chosen in windows settings: " + (now.Length > 0 ? now : "(solid colour)"));
+        RunHelper("adopt-original", "");
     }
 
     // glyph.exe does the jobs that need more than the daemon should carry (WinRT for the lock screen)
@@ -415,12 +415,12 @@ static class Daemon
                 return IntPtr.Zero;
             case WM_TIMER: Tick(); return IntPtr.Zero;
             case WM_WTSSESSION_CHANGE:
-                if ((int)w == 7) { locked = true; FlushDesktopStill(false); }   // the desktop is hidden now: no visible fade
+                if ((int)w == 7) locked = true;
                 else if ((int)w == 8) locked = false;
                 Tick();
                 return IntPtr.Zero;
             case 0x0011: /*WM_QUERYENDSESSION*/ return (IntPtr)1;
-            case 0x0016: /*WM_ENDSESSION*/ if (w != IntPtr.Zero) FlushDesktopStill(true); return IntPtr.Zero;
+            case 0x001A: /*WM_SETTINGCHANGE*/ if ((int)w == 0x14 /*SPI_SETDESKWALLPAPER*/) OnWallpaperChangedBySomeone(); break;
             case 0x007E: /*WM_DISPLAYCHANGE*/ host.Recreate(); return IntPtr.Zero;
         }
         return N.DefWindowProc(h, m, w, l);

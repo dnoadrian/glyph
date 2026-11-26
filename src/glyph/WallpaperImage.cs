@@ -31,7 +31,8 @@ static unsafe class WallpaperImage
         return SystemParametersInfo(SPI_GETDESKWALLPAPER, 520, buf, 0) ? new string(buf) : "";
     }
 
-    static bool IsOurs(string path) => path.StartsWith(Paths.Home, StringComparison.OrdinalIgnoreCase);
+    // a still glyph made (not the copy of the user's own picture that is kept in .glyphoriginal)
+    static bool IsOurs(string path) => path.StartsWith(Paths.Home, StringComparison.OrdinalIgnoreCase) && Path.GetFileName(path).StartsWith("wallpaper-", StringComparison.OrdinalIgnoreCase);
 
     // ---------- apply / restore ----------
     // --lock     only what nobody sees change: the lock screen and the saved wallpaper of every virtual desktop
@@ -127,6 +128,32 @@ static unsafe class WallpaperImage
         }
         catch { }
         File.WriteAllLines(OriginalIni, lines);
+    }
+
+    // glyph adopt-original: the user picked a wallpaper (or a solid colour) in Windows' settings while
+    // glyph runs. That becomes "their own" wallpaper, the one that comes back when glyph is turned off.
+    public static int AdoptOriginal()
+    {
+        string desk = CurrentDesktopWallpaper();
+        // ours, or Windows' internal cached copy (reported for a moment while a wallpaper changes)
+        if (IsOurs(desk) || Path.GetFileName(desk).StartsWith("TranscodedWallpaper", StringComparison.OrdinalIgnoreCase)) return 0;
+        SaveOriginals();   // first time: also keeps the lock screen
+        var ini = ReadIni() ?? new Dictionary<string, string>();
+        ini.Remove("desktop");
+        if (desk.Length > 0 && File.Exists(desk))
+        {
+            string copy = Path.Combine(OriginalDir, "desktop" + Path.GetExtension(desk));
+            if (!desk.Equals(copy, StringComparison.OrdinalIgnoreCase))
+                try { File.Copy(desk, copy, true); desk = copy; } catch { }
+            ini["desktop"] = desk;
+        }
+        using (var k = Registry.CurrentUser.OpenSubKey(DesktopKey))
+        {
+            ini["style"] = k?.GetValue("WallpaperStyle") as string ?? "10";
+            ini["tile"] = k?.GetValue("TileWallpaper") as string ?? "0";
+        }
+        File.WriteAllLines(OriginalIni, ini.Select(p => p.Key + "=" + p.Value));
+        return 0;
     }
 
     static Dictionary<string, string> ReadIni()

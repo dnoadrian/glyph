@@ -26,7 +26,13 @@ github.com/dnoadrian/glyph (public); the setup's updater reads its releases.
   - The tray icon is re-added until Shell_NotifyIcon succeeds.
   - IPC: pipe "glyph.ipc". Mutex: Local\glyph.daemon. Autostart: scheduled task "glyph" at logon.
     The Run key is not used because Windows skipped it on the user's PC.
-- When the look changes, glyphd reads back the drawn frame into a BMP (~/.glyph/wallpaper-*.bmp).
+- glyph never moves explorer's windows, only its own (async, after explorer settled; never while
+  explorer hangs). Moving explorer's WorkerW layers made explorer and the Settings app hang.
+- When the look changes, glyphd reads back the drawn frame into a BMP (~/.glyph/wallpaper-*.bmp), writes
+  it on a worker thread and, a second after the last switch, sets it as the real wallpaper right away.
+  During that it guards its window for 4 s (re-raised within 8 ms over explorer's cross-fade layer).
+  A wallpaper the user picks in Windows' settings is not fought: `glyph adopt-original` keeps it as
+  "their own" for when glyph is turned off.
   It then runs `glyph apply-wallpaper <bmp>`, which:
   - sets the desktop wallpaper with SPI and in the per-virtual-desktop registry values;
   - sets the lock screen via WinRT LockScreen;

@@ -70,6 +70,13 @@ sealed unsafe class WallpaperHost
     public void SetHidden(bool h) { Hidden = h; Post(() => { needsDraw = true; animFlower = null; }); }
     public void SetCovered(bool c) { if (covered != c) { covered = c; Post(() => { }); } }
     public void Recreate() => Post(() => { DestroyWindow(); });
+
+    // While glyph sets the Windows wallpaper, explorer lays its cross-fade from the old picture to the new
+    // one over our window. For these seconds the window is put back on top at once (checked every 8 ms),
+    // so the fade plays underneath, unseen.
+    volatile float guardUntilF;
+    double guardUntil => guardUntilF;
+    public void Guard(double seconds) { guardUntilF = (float)(clock.Elapsed.TotalSeconds + seconds); N.SetEvent(wake); }
     public void AnimationReady() => Post(() => { animFlower = null; });
     public void Stop() { quit = true; N.SetEvent(wake); thread?.Join(2000); }
 
@@ -94,6 +101,7 @@ sealed unsafe class WallpaperHost
             bool playing = hwnd != IntPtr.Zero && AnimOn && !covered && !Hidden;
             if (playing) timeout = (uint)Math.Clamp((nextFrame - clock.Elapsed.TotalSeconds) * 1000, 0, 1000);
             else if (cfg.Enabled) timeout = 500;    // keep an eye on the desktop window
+            if (guardUntil > clock.Elapsed.TotalSeconds) timeout = Math.Min(timeout, 8u);   // glyph is changing the Windows wallpaper right now
             IntPtr w = wake;
             N.MsgWaitForMultipleObjectsEx(1, &w, timeout, 0x04FF /*QS_ALLINPUT*/, 0x4 /*INPUTAVAILABLE*/);
             while (N.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1)) { N.TranslateMessage(ref msg); N.DispatchMessage(ref msg); }
@@ -124,7 +132,8 @@ sealed unsafe class WallpaperHost
         }
 
         double now = clock.Elapsed.TotalSeconds;
-        if (now - lastCheck > 0.25) { lastCheck = now; KeepAttached(); }
+        bool guarding = now < guardUntil;
+        if (guarding || now - lastCheck > 0.25) { lastCheck = now; KeepAttached(now, guarding); }
         double dt = Math.Clamp(now - lastTick, 0, 0.25);
         lastTick = now;
 
@@ -149,30 +158,32 @@ sealed unsafe class WallpaperHost
         }
     }
 
-    // Switching virtual desktops, changing the wallpaper or restarting explorer can move our
-    // window out from under the icons or behind a new wallpaper layer. Checked once a second:
-    // put it back in place, or build it again when its parent is gone.
-    void KeepAttached()
+    // Switching virtual desktops, changing the wallpaper or restarting explorer can put a new wallpaper
+    // layer above our window for a moment. glyph only ever moves its OWN window, never explorer's: when
+    // it is out of place for a little while (explorer finished what it was doing), it goes back under
+    // the icons, asynchronously so neither side waits for the other. While explorer does not respond,
+    // glyph does nothing at all.
+    double misplacedSince = -1;
+    void KeepAttached(double now, bool immediate)
     {
         if (hwnd == IntPtr.Zero) return;
         IntPtr progman = N.FindWindow("Progman", null);
-        if (progman == IntPtr.Zero) return;
+        if (progman == IntPtr.Zero || N.IsHungAppWindow(progman)) return;
         if (!N.HasExStyle(progman, 0x200000)) return;   // classic desktop: nothing to re-order
         IntPtr defView = N.FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
-        if (N.GetParent(hwnd) != progman || defView == IntPtr.Zero)
+        if (defView == IntPtr.Zero) return;               // explorer is rebuilding the desktop: wait
+        if (N.GetParent(hwnd) != progman)
         {
             Daemon.Log("wallpaper window lost its parent, rebuilding");
             DestroyWindow();
             return;   // the next step creates it again
         }
-        if (N.GetWindow(defView, 2 /*GW_HWNDNEXT*/) != hwnd || !N.IsWindowVisible(hwnd))
-        {
-            N.ShowWindow(hwnd, 4 /*SHOWNOACTIVATE*/);
-            N.SetWindowPos(hwnd, defView, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
-            for (IntPtr w = N.FindWindowEx(progman, IntPtr.Zero, "WorkerW", null); w != IntPtr.Zero; w = N.FindWindowEx(progman, w, "WorkerW", null))
-                N.SetWindowPos(w, hwnd, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
-            needsDraw = true;
-        }
+        if (N.GetWindow(defView, 2 /*GW_HWNDNEXT*/) == hwnd) { misplacedSince = -1; return; }
+        if (misplacedSince < 0) { misplacedSince = now; if (!immediate) return; }
+        if (!immediate && now - misplacedSince < 0.4) return;
+        N.SetWindowPos(hwnd, defView, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x4000 /*NOSIZE NOMOVE NOACTIVATE ASYNC*/);
+        misplacedSince = -1;
+        needsDraw = true;
     }
 
     // ---------- still image for the real Windows wallpaper ----------
@@ -182,31 +193,40 @@ sealed unsafe class WallpaperHost
 
     string CurrentLook => $"{cfg.Flower}|{W}x{H}|{anim?.Frames}";
 
-    // reads the frame just drawn (before it is shown) into a 24-bit BMP: GL rows run bottom-up like BMP rows
+    // Reads the frame just drawn (before it is shown) into a 24-bit BMP: GL rows run bottom-up like BMP
+    // rows. Only the read happens here; the 11 MB file is written on a worker thread, so the render thread
+    // keeps answering explorer (our window is a child of explorer's desktop window).
     void WriteSnapshot()
     {
-        int stride = (W * 3 + 3) & ~3, size = stride * H;
+        int w = W, h = H, stride = (w * 3 + 3) & ~3, size = stride * h;
         string path = Path.Combine(Paths.Home, $"wallpaper-{DateTime.UtcNow.Ticks}.bmp");
-        byte* px = (byte*)NativeMemory.Alloc((nuint)size);
-        try
-        {
-            GL.glReadBuffer(GL.BACK);
-            GL.glPixelStorei(GL.PACK_ALIGNMENT, 4);
-            GL.glReadPixels(0, 1, W, H, GL.BGR, GL.UNSIGNED_BYTE, px);
-            using var fs = File.Create(path);
-            var head = new byte[54];
-            void Put(int at, int v) => BitConverter.TryWriteBytes(head.AsSpan(at), v);
-            head[0] = (byte)'B'; head[1] = (byte)'M';
-            Put(2, 54 + size); Put(10, 54); Put(14, 40); Put(18, W); Put(22, H);
-            head[26] = 1; head[28] = 24; Put(34, size);
-            fs.Write(head);
-            fs.Write(new ReadOnlySpan<byte>(px, size));
-        }
-        finally { NativeMemory.Free(px); }
+        IntPtr px = (IntPtr)NativeMemory.Alloc((nuint)size);
+        GL.glReadBuffer(GL.BACK);
+        GL.glPixelStorei(GL.PACK_ALIGNMENT, 4);
+        GL.glReadPixels(0, 1, w, h, GL.BGR, GL.UNSIGNED_BYTE, (void*)px);
         snapshotKey = CurrentLook;
-        try { File.WriteAllText(SnapshotKeyFile, snapshotKey); } catch { }
-        Daemon.Log("wallpaper still " + path);
-        OnSnapshot?.Invoke(path);
+        string key = snapshotKey;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                using (var fs = File.Create(path))
+                {
+                    var head = new byte[54];
+                    void Put(int at, int v) => BitConverter.TryWriteBytes(head.AsSpan(at), v);
+                    head[0] = (byte)'B'; head[1] = (byte)'M';
+                    Put(2, 54 + size); Put(10, 54); Put(14, 40); Put(18, w); Put(22, h);
+                    head[26] = 1; head[28] = 24; Put(34, size);
+                    fs.Write(head);
+                    fs.Write(new ReadOnlySpan<byte>((void*)px, size));
+                }
+                try { File.WriteAllText(SnapshotKeyFile, key); } catch { }
+                Daemon.Log("wallpaper still " + path);
+                OnSnapshot?.Invoke(path);
+            }
+            catch (Exception e) { Daemon.Log("still: " + e.Message); }
+            finally { NativeMemory.Free((void*)px); }
+        });
     }
 
     // ---------- window + GL setup ----------
@@ -226,24 +246,23 @@ sealed unsafe class WallpaperHost
         }
 
         IntPtr progman = N.FindWindow("Progman", null);
-        N.SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)1, 0, 1000, out _);
-        N.SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out _);
 
         if (N.HasExStyle(progman, 0x200000 /*NOREDIRECTIONBITMAP*/))
         {
-            // Windows 11 "raised desktop": our own layered child of Progman, under the icons
-            // (SHELLDLL_DefView) and above the WorkerW that paints the normal wallpaper.
+            // Windows 11 "raised desktop": our own layered child of Progman, right under the icons
+            // (SHELLDLL_DefView) and so above explorer's wallpaper layers, which glyph never touches.
             IntPtr defView = N.FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
-            IntPtr worker = N.FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
             var r = mon; N.MapWindowPoints(IntPtr.Zero, progman, ref r, 2);
             hwnd = N.CreateWindowEx(0x80000 | 0x8000000, "GlyphWallpaper", "glyph", 0x40000000 | 0x10000000 | 0x04000000 | 0x02000000,
                 r.l, r.t, W, H + 1, progman, IntPtr.Zero, hinst, IntPtr.Zero);
             N.SetLayeredWindowAttributes(hwnd, 0, 255, 2);
             N.SetWindowPos(hwnd, defView, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
-            if (worker != IntPtr.Zero) N.SetWindowPos(worker, hwnd, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
         }
         else
         {
+            // classic desktop: ask explorer for the WorkerW behind the icons (the usual 0x052C message)
+            N.SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)1, 0, 1000, out _);
+            N.SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out _);
             // classic desktop: the WorkerW sibling behind the window that holds the icons
             IntPtr worker = IntPtr.Zero;
             N.EnumWindows((top, l) =>

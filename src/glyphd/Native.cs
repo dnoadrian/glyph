@@ -10,6 +10,8 @@ static unsafe class N
     [DllImport(U)] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
     [DllImport(U)] public static extern IntPtr GetParent(IntPtr h);
     [DllImport(U)] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport(U)] public static extern bool IsHungAppWindow(IntPtr h);
+    [DllImport(U, CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint p, System.Text.StringBuilder v, uint f);
     [DllImport(U, CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string c, string w);
     [DllImport(U)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
     public delegate bool EnumProc(IntPtr h, IntPtr l);
