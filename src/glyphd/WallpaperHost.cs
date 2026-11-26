@@ -92,7 +92,7 @@ sealed unsafe class WallpaperHost
             uint timeout = INFINITE;
             bool playing = hwnd != IntPtr.Zero && AnimOn && !covered && !Hidden;
             if (playing) timeout = (uint)Math.Clamp((nextFrame - clock.Elapsed.TotalSeconds) * 1000, 0, 1000);
-            else if (cfg.Enabled) timeout = 2000;   // keep an eye on the desktop window
+            else if (cfg.Enabled) timeout = 500;    // keep an eye on the desktop window
             IntPtr w = wake;
             N.MsgWaitForMultipleObjectsEx(1, &w, timeout, 0x04FF /*QS_ALLINPUT*/, 0x4 /*INPUTAVAILABLE*/);
             while (N.PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1)) { N.TranslateMessage(ref msg); N.DispatchMessage(ref msg); }
@@ -123,7 +123,7 @@ sealed unsafe class WallpaperHost
         }
 
         double now = clock.Elapsed.TotalSeconds;
-        if (now - lastCheck > 1.0) { lastCheck = now; KeepAttached(); }
+        if (now - lastCheck > 0.25) { lastCheck = now; KeepAttached(); }
         double dt = Math.Clamp(now - lastTick, 0, 0.25);
         lastTick = now;
 
@@ -179,7 +179,7 @@ sealed unsafe class WallpaperHost
     static string ReadSnapshotKey() { try { return File.ReadAllText(SnapshotKeyFile); } catch { return ""; } }
     public void ResetSnapshot() => Post(() => { snapshotKey = ""; try { File.Delete(SnapshotKeyFile); } catch { } needsDraw = true; });
 
-    string CurrentLook => $"{cfg.Flower}|{(Library.IsCustom(cfg.Flower) ? cfg.ColorFor(cfg.Flower) : "")}|{W}x{H}|{anim?.Frames}";
+    string CurrentLook => $"{cfg.Flower}|{W}x{H}|{anim?.Frames}";
 
     // reads the frame just drawn (before it is shown) into a 24-bit BMP: GL rows run bottom-up like BMP rows
     void WriteSnapshot()
@@ -404,7 +404,8 @@ sealed unsafe class WallpaperHost
         GL.ActiveTexture(GL.TEXTURE0 + 3); GL.glBindTexture(GL.TEXTURE_2D, texA); GL.BindSampler(3, sampLin);
         GL.ActiveTexture(GL.TEXTURE0 + 4); GL.glBindTexture(GL.TEXTURE_2D, texB); GL.BindSampler(4, sampLin);
 
-        bool tint = Library.IsCustom(cfg.Flower) & Look.ParseHex(cfg.ColorFor(cfg.Flower), out float tr, out float tg, out float tb);
+        // the colour picked for a scanned wallpaper only marks its dot in the app; the wallpaper keeps its colours
+        bool tint = false; float tr = 1, tg = 1, tb = 1;
         GL.Uniform1f(U("uTintOn"), tint ? 1f : 0f);
         GL.Uniform3f(U("uTint"), tr, tg, tb);
         GL.Uniform1f(U("uMix"), mix);

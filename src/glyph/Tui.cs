@@ -443,11 +443,16 @@ static class Tui
         DrawOptions(px + 1, y + boxH + 1, pw - 1, shown, false);
     }
 
+    // The dot in front of a wallpaper: the flower's own colour, or for a scan the colour picked for it
+    // ("auto" = the scan's main colour). It only marks the wallpaper; the wallpaper itself keeps its colours.
+    static readonly Dictionary<string, int> mainColors = new();
     static int DotColor(string id)
     {
-        if (Look.ParseHex(ColorOf(id), out float r, out float g, out float b)) return Screen.Rgb((int)(r * 255), (int)(g * 255), (int)(b * 255));
         if (!Library.IsCustom(id)) { var a = FlowerInfo.Accent(id); return Screen.Rgb(a.r, a.g, a.b); }
-        return DIM;
+        if (Look.ParseHex(ColorOf(id), out float r, out float g, out float b)) return Screen.Rgb((int)(r * 255), (int)(g * 255), (int)(b * 255));
+        if (!mainColors.TryGetValue(id, out int c))
+            mainColors[id] = c = Look.ParseHex(Library.MainColor(id) ?? "", out r, out g, out b) ? Screen.Rgb((int)(r * 255), (int)(g * 255), (int)(b * 255)) : DIM;
+        return c;
     }
 
     // The real screen, scaled down: the frame has exactly the screen's 16:9 shape, so the
@@ -468,7 +473,7 @@ static class Tui
             return bh;
         }
         int fi = (int)(clock.Elapsed.TotalSeconds * anim.Kfps * SpeedValue()) % anim.Frames;   // always animated, at the chosen speed
-        string tint = ColorOf(id);
+        const string tint = "original";   // the colour setting only marks the dot; the wallpaper keeps its colours
         if (img == null || img.Length != pw * ph) { img = new int[pw * ph]; shownFrame = -1; }
         if (fi != shownFrame || tint != shownTint)
         {
@@ -503,7 +508,7 @@ static class Tui
         const int labelW = 11;
         if (Library.IsCustom(id))
         {
-            scr.Text(x, row, "colour", DIM, BG);
+            scr.Text(x, row, "dot colour", DIM, BG);
             int cx = x + labelW, end = x + w;
             string cur = ColorOf(id);
             foreach (var (name, hex) in swatches)
@@ -512,7 +517,7 @@ static class Tui
                 bool sel = cur == hex, hov = Hovered(sid);
                 if (hex == "original")
                 {
-                    cx += Button(cx, row, "orig", sel, sid, () => Set("color." + id, "original", "original colours")) + 2;
+                    cx += Button(cx, row, "auto", sel, sid, () => Set("color." + id, "original", "dot colour: auto")) + 2;
                     continue;
                 }
                 if (cx + 3 > end) break;   // narrow: fewer swatches
@@ -521,7 +526,7 @@ static class Tui
                 scr.Text(cx, row, "██", col, BG);
                 if (sel || hov) { scr.Put(cx - 1, row, '[', sel ? WHITE : MUTED, BG); scr.Put(cx + 2, row, ']', sel ? WHITE : MUTED, BG); }
                 string hx = hex, nm = name;
-                AddHit(cx - 1, row, 4, sid, () => Set("color." + id, hx, "colour: " + nm));
+                AddHit(cx - 1, row, 4, sid, () => Set("color." + id, hx, "dot colour: " + nm));
                 cx += 4;
             }
             row += compact ? 1 : 2;

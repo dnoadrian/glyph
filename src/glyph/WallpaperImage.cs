@@ -34,21 +34,31 @@ static unsafe class WallpaperImage
     static bool IsOurs(string path) => path.StartsWith(Paths.Home, StringComparison.OrdinalIgnoreCase);
 
     // ---------- apply / restore ----------
-    public static int Apply(string file)
+    // --lock     only what nobody sees change: the lock screen and the saved wallpaper of every virtual desktop
+    // --desktop  the visible desktop wallpaper too. Windows fades from the old picture to the new one, so
+    //            glyphd asks for this only when the desktop is not on screen (locking, logging off, quitting).
+    public static int Apply(string file, string mode)
     {
         file = Path.GetFullPath(file);
         if (!File.Exists(file)) { Console.WriteLine("error=file not found"); return 1; }
         SaveOriginals();
+        bool lockScreen = mode != "--desktop", desktop = mode != "--lock";
 
-        // the still has exactly the screen's size: "fill" shows it 1:1
-        using (var k = Registry.CurrentUser.OpenSubKey(DesktopKey, true)) { k?.SetValue("WallpaperStyle", "10"); k?.SetValue("TileWallpaper", "0"); }
-        SetDesktop(file);
-        try { LockScreen.SetImageFileAsync(StorageFile.GetFileFromPathAsync(file).AsTask().GetAwaiter().GetResult()).AsTask().GetAwaiter().GetResult(); }
-        catch (Exception e) { Console.WriteLine("lockscreen: " + e.Message); }
+        SetVirtualDesktops(file);
+        if (desktop)
+        {
+            // the still has exactly the screen's size: "fill" shows it 1:1
+            using (var k = Registry.CurrentUser.OpenSubKey(DesktopKey, true)) { k?.SetValue("WallpaperStyle", "10"); k?.SetValue("TileWallpaper", "0"); }
+            fixed (char* p = file) SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, p, 3 /*UPDATEINIFILE | SENDCHANGE*/);
+        }
+        if (lockScreen)
+            try { LockScreen.SetImageFileAsync(StorageFile.GetFileFromPathAsync(file).AsTask().GetAwaiter().GetResult()).AsTask().GetAwaiter().GetResult(); }
+            catch (Exception e) { Console.WriteLine("lockscreen: " + e.Message); }
 
-        // older stills are no longer needed
+        // older stills are no longer needed (keep the one the desktop still shows)
+        string shown = CurrentDesktopWallpaper();
         foreach (var f in Directory.GetFiles(Paths.Home, "wallpaper-*.bmp"))
-            if (!f.Equals(file, StringComparison.OrdinalIgnoreCase)) try { File.Delete(f); } catch { }
+            if (!f.Equals(file, StringComparison.OrdinalIgnoreCase) && !f.Equals(shown, StringComparison.OrdinalIgnoreCase)) try { File.Delete(f); } catch { }
         return 0;
     }
 
@@ -72,7 +82,13 @@ static unsafe class WallpaperImage
 
     static void SetDesktop(string file)
     {
-        // every virtual desktop keeps its own wallpaper: without this, switching desktops shows an old one
+        SetVirtualDesktops(file);
+        fixed (char* p = file) SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, p, 3 /*UPDATEINIFILE | SENDCHANGE*/);
+    }
+
+    // every virtual desktop keeps its own wallpaper: without this, switching desktops shows an old one
+    static void SetVirtualDesktops(string file)
+    {
         try
         {
             using var vd = Registry.CurrentUser.OpenSubKey(VirtualDesktopsKey, true);
@@ -81,7 +97,6 @@ static unsafe class WallpaperImage
                     using (var k = vd.OpenSubKey(sub, true)) k?.SetValue("Wallpaper", file);
         }
         catch { }
-        fixed (char* p = file) SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, p, 3 /*UPDATEINIFILE | SENDCHANGE*/);
     }
 
     // The user's own wallpaper and lock screen, copied once before glyph replaces them.

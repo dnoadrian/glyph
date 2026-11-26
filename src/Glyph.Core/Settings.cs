@@ -74,7 +74,48 @@ public static class Library
     public static void Delete(string id)
     {
         if (!IsCustom(id)) return;
-        try { File.Delete(Path.Combine(Paths.CustomDir, id + ".bloom")); File.Delete(Path.Combine(Paths.CustomDir, id + ".name")); } catch { }
+        foreach (var ext in new[] { ".bloom", ".name", ".color" })
+            try { File.Delete(Path.Combine(Paths.CustomDir, id + ext)); } catch { }
+    }
+
+    /// <summary>
+    /// The main colour of a scanned wallpaper ("#rrggbb"), shown as its dot in the list like the pink of
+    /// the rose: the most saturated, bright colours of the first frame, made a little more vivid.
+    /// Worked out once and kept in custom/&lt;id&gt;.color.
+    /// </summary>
+    public static string MainColor(string id)
+    {
+        if (!IsCustom(id)) return null;
+        string file = Path.Combine(Paths.CustomDir, id + ".color");
+        try { if (File.Exists(file)) return File.ReadAllText(file).Trim(); } catch { }
+        var a = Animation.TryLoad(Path.Combine(Paths.CustomDir, id + ".bloom"));
+        if (a == null) return null;
+        var buf = new byte[a.CellBytes];
+        a.Decode(0, buf);
+        double r = 0, g = 0, b = 0, wsum = 0;
+        for (int i = 0; i < buf.Length; i += 4)
+        {
+            if (buf[i + 3] == Glyphs.Empty) continue;
+            double R = buf[i] / 255.0, G = buf[i + 1] / 255.0, B = buf[i + 2] / 255.0;
+            double max = Math.Max(R, Math.Max(G, B)), min = Math.Min(R, Math.Min(G, B));
+            double sat = max > 0 ? (max - min) / max : 0;
+            double w = sat * sat * max + 0.002;   // colourful and bright cells count most
+            r += R * w; g += G * w; b += B * w; wsum += w;
+        }
+        if (wsum <= 0) return null;
+        r /= wsum; g /= wsum; b /= wsum;
+        // lift to a clear dot colour: bright, and at least a little saturated
+        double mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b));
+        string hex = "#8c8c8c";
+        if (mx > 0.001)
+        {
+            double s = (mx - mn) / mx, k = 0.92 / mx;
+            double boost = s > 0.08 ? Math.Max(1, 0.6 / s) : 1;   // pale colours get stronger
+            int C(double c) => (int)Math.Clamp((0.92 - (0.92 - c * k) * boost) * 255, 0, 255);
+            hex = $"#{C(r):x2}{C(g):x2}{C(b):x2}";
+        }
+        try { File.WriteAllText(file, hex); } catch { }
+        return hex;
     }
 }
 

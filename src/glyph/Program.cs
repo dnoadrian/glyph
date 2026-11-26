@@ -54,7 +54,7 @@ static class Program
         // internal: "glyph scan <id> <cols> <rows>" is started by glyphd; "glyph scan <name>" asks glyphd to do it
         if (args.Length > 0 && args[0] == "restore-icons") { Scanner.RestoreIconsIfNeeded(); return 0; }
         // internal, started by glyphd: the real Windows wallpaper + lock screen
-        if (args.Length > 1 && args[0] == "apply-wallpaper") return WallpaperImage.Apply(args[1]);
+        if (args.Length > 1 && args[0] == "apply-wallpaper") return WallpaperImage.Apply(args[1], args.Length > 2 ? args[2] : "");
         if (args.Length > 0 && args[0] == "restore-wallpaper") return WallpaperImage.Restore();
         if (args.Length >= 4 && args[0] == "scan" && args[1].StartsWith("c-") && int.TryParse(args[2], out _)) return Scanner.Run(args);
         if (args.Length > 0 && (args[0] == "set" || args[0] == "scan" || args[0] == "delete" || args[0] == "status" || args[0] == "quit" || args[0] == "rebake" || args[0] == "open" || args[0] == "scanprep" || args[0] == "scancancel"))

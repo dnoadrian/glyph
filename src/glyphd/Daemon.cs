@@ -53,7 +53,8 @@ static class Daemon
         if (File.Exists(Path.Combine(Paths.Home, "icons-hidden-by-scan")))
             try { Process.Start(new ProcessStartInfo(Path.Combine(Paths.ExeDir, "glyph.exe"), "restore-icons") { UseShellExecute = false, CreateNoWindow = true })?.WaitForExit(5000); } catch { }
 
-        host = new WallpaperHost(cfg, GetAnimation) { OnSnapshot = path => RunHelper("apply-wallpaper", $"\"{path}\"") };
+        try { var p = File.ReadAllText(PendingFile).Trim(); if (File.Exists(p)) pendingStill = p; } catch { }
+        host = new WallpaperHost(cfg, GetAnimation) { OnSnapshot = QueueStill };
         host.Start();
         CreateTray();
         new Thread(PipeServer) { IsBackground = true, Name = "glyph-ipc" }.Start();
@@ -65,6 +66,7 @@ static class Daemon
             N.TranslateMessage(ref msg);
             N.DispatchMessage(ref msg);
         }
+        FlushDesktopStill(true);   // quitting: the desktop shows the Windows wallpaper from now on
         host.Stop();
         RemoveTray();
         return 0;
@@ -134,7 +136,7 @@ static class Daemon
             cfg.Save();
             if (key == "autostart") SyncAutostart();
             // turned off: the user's own wallpaper and lock screen come back; on again: a new still
-            if (key == "enabled" && wasEnabled && !cfg.Enabled) { RunHelper("restore-wallpaper", ""); host.ResetSnapshot(); }
+            if (key == "enabled" && wasEnabled && !cfg.Enabled) { SetPendingStill(null); RunHelper("restore-wallpaper", ""); host.ResetSnapshot(); }
             if (key == "enabled" && !wasEnabled && cfg.Enabled) host.ResetSnapshot();
             host.Apply(cfg);
         }
@@ -194,6 +196,40 @@ static class Daemon
         string o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
         p.WaitForExit(10000);
         return o;
+    }
+
+    // ---------- the still as real Windows wallpaper ----------
+    // A new look gives a new still. The lock screen and the saved per-desktop wallpapers take it right
+    // away (nothing visible changes), a second after the last switch so fast clicking does not queue work.
+    // The visible desktop wallpaper waits until the desktop is off screen (lock, log off, quit): setting it
+    // makes Windows fade the old picture into the new one on top of the live wallpaper.
+    static string pendingStill;
+    static Timer stillTimer;
+    static string PendingFile => Path.Combine(Paths.Home, "wallpaper.pending");
+
+    static void QueueStill(string path)
+    {
+        SetPendingStill(path);
+        stillTimer ??= new Timer(_ =>
+        {
+            string p; lock (gate) p = pendingStill;
+            if (p != null) RunHelper("apply-wallpaper", $"\"{p}\" --lock");
+        });
+        stillTimer.Change(1000, Timeout.Infinite);
+    }
+
+    static void SetPendingStill(string path)
+    {
+        lock (gate) pendingStill = path;
+        try { if (path != null) File.WriteAllText(PendingFile, path); else File.Delete(PendingFile); } catch { }
+    }
+
+    static void FlushDesktopStill(bool wait)
+    {
+        string p; lock (gate) p = pendingStill;
+        if (p == null || !File.Exists(p)) return;
+        SetPendingStill(null);
+        RunHelper("apply-wallpaper", $"\"{p}\" --desktop", wait);
     }
 
     // glyph.exe does the jobs that need more than the daemon should carry (WinRT for the lock screen)
@@ -379,9 +415,12 @@ static class Daemon
                 return IntPtr.Zero;
             case WM_TIMER: Tick(); return IntPtr.Zero;
             case WM_WTSSESSION_CHANGE:
-                if ((int)w == 7) locked = true; else if ((int)w == 8) locked = false;
+                if ((int)w == 7) { locked = true; FlushDesktopStill(false); }   // the desktop is hidden now: no visible fade
+                else if ((int)w == 8) locked = false;
                 Tick();
                 return IntPtr.Zero;
+            case 0x0011: /*WM_QUERYENDSESSION*/ return (IntPtr)1;
+            case 0x0016: /*WM_ENDSESSION*/ if (w != IntPtr.Zero) FlushDesktopStill(true); return IntPtr.Zero;
             case 0x007E: /*WM_DISPLAYCHANGE*/ host.Recreate(); return IntPtr.Zero;
         }
         return N.DefWindowProc(h, m, w, l);
