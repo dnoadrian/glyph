@@ -47,10 +47,44 @@ static unsafe class Scanner
     [StructLayout(LayoutKind.Sequential)] struct BITMAPINFOHEADER { public int biSize, biWidth, biHeight; public short biPlanes, biBitCount; public int biCompression, biSizeImage, biX, biY, biClrUsed, biClrImportant; }
     [StructLayout(LayoutKind.Sequential)] struct BITMAPINFO { public BITMAPINFOHEADER h; public int c0; }
 
-    const int Fps = 10, MaxFrames = 300;   // up to 30 s of recording
+    // 10 pictures per second, for as long as the loop takes (2 minutes at most)
+    const int Fps = 10, MaxSeconds = 120, MaxFrames = Fps * MaxSeconds;
+    // a loop shorter than this is not believed: slow motion looks "back at the start" too early
+    const double MinLoopSeconds = 3.0;
+    // the real pace of the recording (copying a big window can take longer than 1/10 s), so that
+    // the wallpaper plays exactly as fast as the original
+    static float measuredFps = Fps;
+
+    // GLYPH_SCAN_DEBUG=1: what the scanner sees, on stderr
+    static readonly bool debug = Environment.GetEnvironmentVariable("GLYPH_SCAN_DEBUG") == "1";
+    static void Debug(string s) { if (debug) Console.Error.WriteLine(s); }
 
     static bool report;
     static void Report(string phase, int pct) { if (report) Console.WriteLine($"progress {phase}:{pct}"); else Console.Write($"\r  {phase} {pct,3}%   "); }
+
+    // glyph scan-selftest <loop seconds>: feeds the loop detection a made-up animation of known length
+    // (a disc going round once per loop, at real 10 fps timing) and prints what it found
+    public static int SelfTest(double loop)
+    {
+        int cols = 284, rows = 90;
+        var sw = Stopwatch.StartNew();
+        var frames = Record(() =>
+        {
+            double a = sw.Elapsed.TotalSeconds % loop / loop * 2 * Math.PI;
+            double cx = cols / 2 + Math.Cos(a) * cols * 0.3, cy = rows / 2 + Math.Sin(a) * rows * 0.3;
+            var cells = new byte[cols * rows * 3]; var sig = new float[cols * rows];
+            for (int r = 0; r < rows; r++)
+                for (int c = 0; c < cols; c++)
+                {
+                    double d = Math.Sqrt((c - cx) * (c - cx) / 4 + (r - cy) * (r - cy));
+                    byte v = (byte)(d < 12 ? 230 : 20);
+                    int i = r * cols + c; cells[i * 3] = cells[i * 3 + 1] = cells[i * 3 + 2] = v; sig[i] = v;
+                }
+            return (cells, sig);
+        });
+        Console.WriteLine($"loop {loop:0.00}s -> {frames.Count} frames at {measuredFps:0.00} fps = {frames.Count / measuredFps:0.00}s");
+        return 0;
+    }
 
     public static int Run(string[] args)
     {
@@ -65,8 +99,16 @@ static unsafe class Scanner
 
         List<byte[]> frames = null;
         IntPtr live = FindLiveWallpaper(mi.rcMonitor);
-        if (live != IntPtr.Zero) frames = RecordWindow(live, cols, rows);
-        if (frames == null)
+        Debug($"live wallpaper window: {live}");
+        if (live != IntPtr.Zero)
+        {
+            // On Windows 11 a live wallpaper window often cannot be copied while it animates: the copy
+            // comes back black or frozen. Then the screen itself is recorded (the Windows wallpaper image
+            // file would only be the still Wallpaper Engine leaves behind).
+            frames = RecordWindow(live, cols, rows);
+            if (frames == null || frames.Count == 1) { Debug("window copy is frozen: recording the screen"); frames = RecordScreen(mi, cols, rows); }
+        }
+        else
         {
             var img = WallpaperImage.Load(W, H);
             if (img != null)
@@ -94,7 +136,7 @@ static unsafe class Scanner
             Report("convert", f * 100 / frames.Count);
         }
         Directory.CreateDirectory(Paths.CustomDir);
-        Animation.Write(id, cols, rows, Fps, packed, Paths.CacheFile(id, cols, rows));
+        Animation.Write(id, cols, rows, frames.Count > 1 ? measuredFps : Fps, packed, Paths.CacheFile(id, cols, rows));
         File.WriteAllText(Path.Combine(Paths.CustomDir, id + ".name"), name);
         Report("done", 100);
         if (!report) Console.WriteLine($"\n  {name}: {frames.Count} frame(s) -> {id}");
@@ -148,6 +190,7 @@ static unsafe class Scanner
                 return Downsample((byte*)bits, W, H, cols, rows, H);
             });
             // a window that cannot be copied comes back black: fall back to the next source
+            Debug($"window frames: {frames?.Count} max={(frames == null ? -1 : frames.Max(f => (int)f.Max()))} size={W}x{H}");
             if (frames == null || frames.All(f => f.Max() < 8)) return null;
             return frames;
         }
@@ -185,18 +228,31 @@ static unsafe class Scanner
         finally
         {
             PostMessage(tray, 0x0111, (IntPtr)416, IntPtr.Zero);       // undo minimise all
-            if (iconsWereVisible) { SetIcons(defView, true); if (IconsShown()) File.Delete(IconMarker); }
+            if (iconsWereVisible)
+            {
+                // Explorer can report the state late and a toggle can land twice: check again after it settled
+                SetIcons(defView, true);
+                for (int i = 0; i < 3; i++) { Thread.Sleep(700); if (IconsShown()) break; SetIcons(defView, true); }
+                if (IconsShown()) File.Delete(IconMarker);
+            }
             SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, screen);
         }
     }
 
     // grabs frames until the picture loops (or stands still), returns one loop
+    // Grabs frames until the animation has played once completely: the picture must first move well away
+    // from the first frame and then come back to it (the closest point, matched by the next frame too).
+    // Returns that one loop; nothing moving for 3 s means a still picture (1 frame).
     static List<byte[]> Record(Func<(byte[] cells, float[] sig)?> grab)
     {
         var frames = new List<byte[]>();
-        var sigs = new List<float[]>();
+        float[] sig0 = null, sig1 = null, prev = null;   // only these are compared, so only these are kept
+        var times = new List<double>();
+        var toStart = new List<float>();      // how different each frame is from the first one
+        var steps = new List<float>();        // how different neighbouring frames are
         var sw = Stopwatch.StartNew();
-        int loopLen = -1;
+        int loopLen = -1, minLoop = (int)(MinLoopSeconds * Fps);
+        float farthest = 0;
         bool still = false;
         for (int n = 0; n < MaxFrames; n++)
         {
@@ -204,31 +260,44 @@ static unsafe class Scanner
             while (sw.Elapsed.TotalSeconds < due) Thread.Sleep(2);
             var g = grab();
             if (g == null) return null;
-            frames.Add(g.Value.cells); sigs.Add(g.Value.sig);
-            Report("scan", n * 100 / MaxFrames);
+            times.Add(sw.Elapsed.TotalSeconds);
+            frames.Add(g.Value.cells);
+            var sig = g.Value.sig;
+            if (n == 0) sig0 = sig; else if (n == 1) sig1 = sig;
+            float d0 = n == 0 ? 0 : Diff(sig, sig0);
+            toStart.Add(d0);
+            farthest = Math.Max(farthest, d0);
+            if (n > 0) steps.Add(Diff(sig, prev));
+            prev = sig;
+            Report("scan", (int)times[n]);   // seconds recorded so far
+            if (n % 5 == 0) Debug($"frame {n} t={times[n]:0.00} toStart={d0:0.00} farthest={farthest:0.00}");
 
-            if (n == 19)
-            {
-                float maxd = 0;
-                for (int i = 1; i < 20; i++) maxd = Math.Max(maxd, Diff(sigs[i], sigs[0]));
-                if (maxd < 1.2f) { still = true; break; }
-            }
-            if (n >= 17)
-            {
-                // a match must be much closer than two neighbouring frames usually are
-                var steps = new List<float>();
-                for (int i = 1; i < n; i += Math.Max(1, n / 24)) steps.Add(Diff(sigs[i], sigs[i - 1]));
-                steps.Sort();
-                float thr = Math.Max(1.4f, steps[steps.Count / 2] * 0.55f);
-                if (Diff(sigs[n - 1], sigs[0]) < thr && Diff(sigs[n], sigs[1]) < thr) { loopLen = n - 1; break; }
-            }
+            if (n == 3 * Fps - 1 && farthest < 1.2f) { still = true; break; }
+
+            // does the loop close at frame m (= one frame back, so its neighbour n can confirm it)?
+            int m = n - 1;
+            if (m < minLoop) continue;
+            var sorted = steps.ToArray(); Array.Sort(sorted);
+            float step = sorted[sorted.Length / 2];
+            // the start is never caught exactly (the loop rarely lasts a whole number of tenths), so
+            // a match may be off by about one step, but must be far closer than the farthest point
+            float thr = Math.Max(1.0f, step * 1.3f);
+            // the picture really went somewhere else first, and the match is far closer to the start than that
+            bool movedAway = farthest > 1.5f * thr && toStart[m] < farthest * 0.25f;
+            bool closest = toStart[m] <= toStart[m - 1] && toStart[m] <= toStart[n];
+            if (movedAway && closest && toStart[m] < thr && Diff(sig, sig1) < thr * 1.3f) { loopLen = m; break; }
         }
 
         if (still) frames.RemoveRange(1, frames.Count - 1);
-        else if (loopLen > 0) frames.RemoveRange(loopLen, frames.Count - loopLen);
+        else if (loopLen > 0)
+        {
+            measuredFps = (float)(loopLen / Math.Max(0.1, times[loopLen] - times[0]));
+            frames.RemoveRange(loopLen, frames.Count - loopLen);
+        }
         else
         {
-            // never repeated within 30 s: blend the end into the start so the loop is soft
+            // never came back within the time limit: blend the end into the start so the loop is soft
+            measuredFps = (float)((frames.Count - 1) / Math.Max(0.1, times[^1] - times[0]));
             int k = Math.Min(10, frames.Count / 3);
             for (int j = 0; j < k; j++)
             {
@@ -237,6 +306,7 @@ static unsafe class Scanner
                 for (int i = 0; i < a.Length; i++) a[i] = (byte)(a[i] * (1 - t) + b[i] * t);
             }
         }
+        if (!(measuredFps > 1 && measuredFps < 30)) measuredFps = Fps;
         return frames;
     }
 

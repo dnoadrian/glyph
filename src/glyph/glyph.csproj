@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>glyph</AssemblyName>
     <RootNamespace>Glyph.Tui</RootNamespace>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>

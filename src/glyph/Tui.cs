@@ -336,7 +336,7 @@ static class Tui
         string state = daemonUp ? Get("state", "?") : "stopped";
         string scan = Get("scan"), bake = Get("bake");
         string chip;
-        if (scan != "") { var s = scan.Split(':'); chip = $"{Spin} {s[0]} {(s.Length > 1 ? s[1] : "0")}%"; }
+        if (scan != "") { var s = scan.Split(':'); string v = s.Length > 1 ? s[1] : "0"; chip = s[0] == "scan" ? $"{Spin} recording {v} s" : $"{Spin} {s[0]} {v}%"; }
         else if (scanMode) chip = "○ hidden";
         else if (bake != "") chip = $"{Spin} preparing {bake.Split(':').Last()}%";
         else chip = state switch
@@ -564,12 +564,15 @@ static class Tui
         {
             var s = scan.Split(':');
             string phase = s[0] switch { "scan" => "recording", "convert" => "converting", "done" => "done", _ => "starting" };
-            int pct = s.Length > 1 && int.TryParse(s[1], out var p) ? p : 0;
-            scr.Text(ix, cy, $"{Spin} {phase} … {pct} %", WHITE, BG, true);
+            int val = s.Length > 1 && int.TryParse(s[1], out var p) ? p : 0;
+            // while recording the value is seconds (how long the loop is shows only at its end), else percent
+            bool rec = s[0] == "scan";
+            int pct = rec ? val * 100 / 120 : val;
+            scr.Text(ix, cy, rec ? $"{Spin} recording … {val} s" : $"{Spin} {phase} … {val} %", WHITE, BG, true);
             int barW = Math.Min(50, iw);
             for (int i = 0; i < barW; i++) scr.Put(ix + i, cy + 2, i < barW * pct / 100 ? '█' : '░', i < barW * pct / 100 ? TEXT : LINE, BG);
             cy += 4;
-            cy += Wrapped(ix, cy, "your wallpaper is read directly, so you can keep using your pc. it records until the first picture comes back (30 s at most).", iw, DIM, BG, Math.Max(1, end - cy - 3)) + 1;
+            cy += Wrapped(ix, cy, "your wallpaper is read directly, so you can keep using your pc. it records until the animation is back at its first picture — one whole loop (2 min at most).", iw, DIM, BG, Math.Max(1, end - cy - 3)) + 1;
             if (cy < end - 1) Button(ix, cy, "cancel", false, "scancancel", CancelScan);
             return;
         }

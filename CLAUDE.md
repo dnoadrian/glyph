@@ -36,10 +36,14 @@ github.com/dnoadrian/glyph (public); the setup's updater reads its releases.
   - Targets net10.0-windows10.0.19041.0 for WinRT (lock screen, image decode).
   - VT TUI with mouse support, started via `wt -p glyph` (the WT fragment is written by glyphd).
 - Scanner (src/glyph/Scanner.cs) reads its source in this order:
-  1. A live wallpaper window, via PrintWindow PW_RENDERFULLCONTENT.
+  1. A live wallpaper window, via PrintWindow PW_RENDERFULLCONTENT. On Windows 11 this copy often
+     comes back black or frozen; in that case it falls through to step 3, the screen.
   2. The Windows wallpaper file, decoded via WinRT and laid out like Windows does.
   3. The screen (old way, hides icons).
   The daemon can kill a running scan (scancancel).
+- Loop detection records until the picture has moved away and come back to the first frame, for at
+  most 2 min. It stores the measured fps so the loop plays at its real pace. Test it with
+  `glyph scan-selftest <seconds>`, which feeds a made-up loop of that length and prints the result.
 - Data lives in %USERPROFILE%\.glyph, not AppData, because Windows Terminal virtualises AppData.
   Wallpaper files keep the `.bloom` extension and "BLM1" magic. Older names (bloom, meteor, tylos)
   are migrated on start.
