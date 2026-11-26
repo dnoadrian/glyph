@@ -16,6 +16,8 @@ static class Shader
     //  - soft underlay + two glow layers from mip levels of the colour grid, slowly breathing
     //  - rare "twinkle": a character briefly swaps for another of the same brightness
     //  - CRT scanlines
+    //  - for still pictures (uStill = 1) the app's own gentle animation: a soft band of light drifting
+    //    across the picture and characters that shimmer into others of the same brightness
     public const string Fragment = """
         #version 330 core
         out vec4 o;
@@ -23,7 +25,7 @@ static class Shader
         uniform sampler2D uCellA, uCellB;     // texelFetch: rgb + glyph code
         uniform sampler2D uColA, uColB;       // linear + mipmaps: underlay / glow
         uniform vec2 uScreen, uOrigin, uCell, uGrid;
-        uniform float uMix, uTime, uGlow, uTintOn;
+        uniform float uMix, uTime, uGlow, uTintOn, uStill;
         uniform vec3 uTint;
         uniform int uNG;
         uniform int uBinOf[48];
@@ -68,7 +70,8 @@ static class Shader
                     int gi = code & 127;
                     bool bold = (code & 128) != 0;
                     float tick = floor(uTime * 2.5);
-                    if (h21(vec2(cell) * 0.73 + tick * vec2(0.37, 0.91)) < 0.0035) {
+                    float swapRate = uStill > 0.5 ? 0.025 : 0.0035;
+                    if (h21(vec2(cell) * 0.73 + tick * vec2(0.37, 0.91)) < swapRate) {
                         int b = uBinOf[gi];
                         if (b >= 0) gi = uBinList[uBinStart[b] + int(h21(vec2(cell) * 1.7 + tick) * float(uBinCount[b]) * 0.999)];
                     }
@@ -78,6 +81,10 @@ static class Shader
                 }
             }
 
+            if (uStill > 0.5) {
+                float w = 0.5 + 0.5 * sin((uv.x * 1.6 + uv.y * 0.9) * 6.2832 - uTime * 0.45);
+                col *= 0.90 + 0.20 * w * w * w;
+            }
             if (int(px.y) % 3 == 2) col *= 0.82;
             o = vec4(col, 1.0);
         }

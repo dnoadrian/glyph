@@ -482,9 +482,20 @@ static class Tui
             Look.Image(light, anim.Cols, anim.Rows, pw, ph, img);
             shownFrame = fi; shownTint = tint;
         }
+        // a still picture with animation on: the same drifting band of light as the wallpaper shader
+        bool wave = anim.Frames <= 1 && AnimOf(id);
+        double t = clock.Elapsed.TotalSeconds * SpeedValue() / 0.7;
+        int Px(int i, int px, int py)
+        {
+            int v = img[i];
+            if (!wave) return v;
+            double s = 0.5 + 0.5 * Math.Sin(((double)px / pw * 1.6 + (double)py / ph * 0.9) * 2 * Math.PI - t * 0.45);
+            double k = 0.90 + 0.20 * s * s * s;
+            return Screen.Rgb((int)(((v >> 16) & 255) * k), (int)(((v >> 8) & 255) * k), (int)((v & 255) * k));
+        }
         for (int r = 0; r < ph / 2; r++)
             for (int c = 0; c < pw; c++)
-                scr.Put(x + 1 + c, y + 1 + r, '▀', img[(2 * r) * pw + c], img[(2 * r + 1) * pw + c]);
+                scr.Put(x + 1 + c, y + 1 + r, '▀', Px((2 * r) * pw + c, c, 2 * r), Px((2 * r + 1) * pw + c, c, 2 * r + 1));
         return bh;
     }
 
@@ -534,11 +545,12 @@ static class Tui
         scr.Text(x, row, "animation", DIM, BG);
         if (anim == null || animKey == null || !animKey.StartsWith(id + "-")) EnsurePreviewAnim(id);
         bool ours = anim != null && animKey != null && animKey.StartsWith(id + "-");
-        if (ours && anim.Frames <= 1) { scr.Text(x + labelW, row, "still picture — no animation", MUTED, BG, false, w - labelW); return; }
+        bool own = ours && anim.Frames > 1;   // a recorded animation; a still picture gets glyph's own
         bool on = AnimOf(id);
         int ax = x + labelW;
         ax += Button(ax, row, "on", on, "a:on", () => Set("anim." + id, "1", "animation on")) + 1;
-        Button(ax, row, "off", !on, "a:off", () => Set("anim." + id, "0", "animation off — still picture"));
+        ax += Button(ax, row, "off", !on, "a:off", () => Set("anim." + id, "0", "animation off — still picture")) + 2;
+        if (ours && ax + 18 < x + w) scr.Text(ax, row, own ? "its own motion" : "glyph's light + shimmer", MUTED, BG, false, x + w - ax);
     }
 
     // Step 1 of a scan: glyph is hidden, the user sets up the wallpaper they want, names it

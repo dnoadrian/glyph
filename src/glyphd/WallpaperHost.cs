@@ -20,7 +20,8 @@ sealed unsafe class WallpaperHost
     Settings cfg;
     volatile bool covered;
     public volatile bool Hidden;    // true while the wallpaper scanner records the desktop
-    bool AnimOn => cfg.AnimFor(cfg.Flower) && anim != null && anim.Frames > 1;
+    // a still picture (1 frame) plays the app's own gentle animation (uStill in the shader)
+    bool AnimOn => cfg.AnimFor(cfg.Flower) && anim != null;
     public volatile string State = "start";
     public int Cols, Rows;
     public long FramesDrawn;
@@ -131,7 +132,7 @@ sealed unsafe class WallpaperHost
         if (playing)
         {
             animTime += dt * cfg.Speed;
-            fxTime += dt;
+            fxTime += anim.Frames <= 1 ? dt * cfg.Speed / 0.7 : dt;   // the speed setting also paces the still-picture animation
             if (now >= nextFrame)
             {
                 Draw();
@@ -409,6 +410,7 @@ sealed unsafe class WallpaperHost
         GL.Uniform1f(U("uTintOn"), tint ? 1f : 0f);
         GL.Uniform3f(U("uTint"), tr, tg, tb);
         GL.Uniform1f(U("uMix"), mix);
+        GL.Uniform1f(U("uStill"), anim.Frames <= 1 ? 1f : 0f);
         GL.Uniform1f(U("uTime"), (float)fxTime);
         GL.glDrawArrays(GL.TRIANGLES, 0, 3);
         if (!Hidden && CurrentLook != snapshotKey)
