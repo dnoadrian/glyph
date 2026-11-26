@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- .NET Framework 4.8 ships with Windows, so the setup itself needs nothing installed.
+       The app it installs is self-contained (its own .NET runtime inside the payload). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>GlyphSetup</RootNamespace>
+    <AssemblyName>GlyphSetup</AssemblyName>
+    <ApplicationIcon>..\..\src\glyph.ico</ApplicationIcon>
+    <ApplicationManifest>setup.manifest</ApplicationManifest>
+    <Product>glyph setup</Product>
+    <Version>1.0.0</Version>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="Microsoft.CSharp" />
+    <Resource Include="..\..\tools\logo-256.png" Link="glyph-logo.png" />
+    <Resource Include="..\..\src\glyph.ico" Link="glyph.ico" />
+    <!-- "owner/repo" whose GitHub releases the setup downloads the newest glyph from; empty = only the built-in copy -->
+    <EmbeddedResource Include="..\update-repo.txt" LogicalName="update-repo.txt" />
+  </ItemGroup>
+</Project>

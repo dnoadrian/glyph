@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- tray program that keeps the wallpaper running. build.ps1 publishes it self-contained. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>glyphd</AssemblyName>
+    <RootNamespace>Glyph.Daemon</RootNamespace>
+    <Version>1.0.0</Version>
+    <!-- small footprint: no ICU, no background GC thread, no server GC -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\glyph.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\glyph.ico" Link="glyph.ico" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="..\Glyph.Core\Glyph.Core.csproj" />
+  </ItemGroup>
+</Project>

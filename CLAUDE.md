@@ -1,0 +1,55 @@
+# glyph — notes for Claude
+
+The user writes German. The app is entirely in English, lowercase, terminal style. The repo is
+github.com/dnoadrian/glyph (public); the setup's updater reads its releases.
+
+## Design rules from the user (keep them)
+- App UI: only black, greys and white. The only colour is each wallpaper's own dot.
+  No gradients. Nothing may overlap or be cut off. Keep it simple.
+- It must work in the default terminal size and smaller; the layout adapts down to 60×16.
+  The Terminal profile uses the default font size.
+- Logo: the halftone dot planet. It is drawn by tools/make-icon.ps1, and src/glyph/Logo.cs uses the
+  same formula to show it as a sixel image.
+- Tray menu: only "Open glyph" and "Quit".
+- Preview: 16:9, 1:1 with the real wallpaper, always animated, at the chosen speed.
+- Colour settings only for scanned (custom) wallpapers.
+- Speed is a setting with slow / medium / fast (0.4 / 0.7 / 1.0). The frame rate is fixed at 30.
+- Setup: same layout as the Orbit setup (D:\Orbit Projekt\installer): rounded 28 px card, Segoe UI,
+  logo on top, pill buttons. Greys only.
+
+## Architecture
+- glyphd (WinExe) draws into a layered child of Progman, behind SHELLDLL_DefView, with OpenGL 3.3.
+  - The window is H+1 tall so NVIDIA does not promote it to fullscreen, which would hide the taskbar.
+  - KeepAttached() runs once a second and repairs the z-order or rebuilds the window after a virtual
+    desktop switch or an explorer restart.
+  - CreateWindow() waits until Progman and DefView exist (needed for early logon).
+  - The tray icon is re-added until Shell_NotifyIcon succeeds.
+  - IPC: pipe "glyph.ipc". Mutex: Local\glyph.daemon. Autostart: scheduled task "glyph" at logon.
+    The Run key is not used because Windows skipped it on the user's PC.
+- When the look changes, glyphd reads back the drawn frame into a BMP (~/.glyph/wallpaper-*.bmp).
+  It then runs `glyph apply-wallpaper <bmp>`, which:
+  - sets the desktop wallpaper with SPI and in the per-virtual-desktop registry values;
+  - sets the lock screen via WinRT LockScreen;
+  - saves the originals once in ~/.glyph/original/.
+  `glyph restore-wallpaper` puts the originals back. It runs when glyph is turned off and on uninstall.
+- glyph (console):
+  - Targets net10.0-windows10.0.19041.0 for WinRT (lock screen, image decode).
+  - VT TUI with mouse support, started via `wt -p glyph` (the WT fragment is written by glyphd).
+- Scanner (src/glyph/Scanner.cs) reads its source in this order:
+  1. A live wallpaper window, via PrintWindow PW_RENDERFULLCONTENT.
+  2. The Windows wallpaper file, decoded via WinRT and laid out like Windows does.
+  3. The screen (old way, hides icons).
+  The daemon can kill a running scan (scancancel).
+- Data lives in %USERPROFILE%\.glyph, not AppData, because Windows Terminal virtualises AppData.
+  Wallpaper files keep the `.bloom` extension and "BLM1" magic. Older names (bloom, meteor, tylos)
+  are migrated on start.
+
+## Build
+- `build.ps1 [-Version x.y.z]` publishes both programs single-file + trimmed. Two trimmed runtimes in
+  one folder break each other, hence single-file.
+- It writes dist\GlyphSetup.exe (net48 WPF + payload zip + "GLYPHPKG" trailer) and dist\glyph-win-x64.zip.
+- The setup removes old tylos installs and build folders. It logs to %TEMP%\GlyphSetup.log.
+- Releases: push a tag `vX.Y.Z` and .github/workflows/release.yml builds and publishes.
+- From Git Bash, set MSYS_NO_PATHCONV=1 before passing /install, /silent or /v, or Git Bash rewrites
+  them into paths.
+- Stop glyphd and glyph before publishing into a folder they run from.

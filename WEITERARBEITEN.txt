@@ -1,0 +1,58 @@
+GLYPH – so arbeitest du weiter
+==============================
+
+Dieser Ordner ist das komplette glyph-Projekt (Wallpaper-Programm, Terminal-App, Setup).
+Er ist mit GitHub verbunden: https://github.com/dnoadrian/glyph
+
+
+WAS WO LIEGT
+------------
+src\glyphd\            Tray-Programm: zeichnet den Hintergrund (OpenGL), Tray-Symbol, Autostart,
+                       Pause-Logik, setzt Windows-Hintergrund + Sperrbildschirm
+src\glyph\             Terminal-App (Oberfläche), Kommandozeile, Wallpaper-Scanner
+src\Glyph.Core\        gemeinsam: Blumen-3D-Modelle, Wind, Backen, Einstellungen, IPC
+src\glyph.ico          Programm-Symbol (Punktraster-Planet)
+installer\GlyphSetup\  Setup (installiert / aktualisiert / deinstalliert glyph)
+installer\update-repo.txt   das GitHub-Repo, von dem das Setup die neueste Version holt
+.github\workflows\     baut bei einem neuen Versions-Tag automatisch ein Release
+tools\make-icon.ps1    erzeugt das Symbol und tools\logo-256.png (Bild im Setup)
+wallpapers\            die vier Blumen als Standbilder (2560×1440)
+build.ps1              baut alles zu dist\GlyphSetup.exe
+
+
+BAUEN
+-----
+Nötig: Windows + .NET 10 SDK (https://dotnet.microsoft.com/download)
+
+  powershell -ExecutionPolicy Bypass -File build.ps1
+
+Ergebnis: dist\GlyphSetup.exe – funktioniert allein, ohne .NET und ohne
+Adminrechte. Das Setup holt sich, wenn Internet da ist, die neueste Version
+von GitHub, sonst installiert es die eingebaute.
+
+
+NEUE VERSION VERÖFFENTLICHEN
+----------------------------
+1. In src\glyphd\glyphd.csproj und src\glyph\glyph.csproj die <Version>
+   erhöhen (z. B. 1.1.0) und committen.
+2. git push
+3. git tag v1.1.0
+   git push origin v1.1.0
+
+GitHub baut dann selbst und legt GlyphSetup.exe + glyph-win-x64.zip ins
+Release. Jedes GlyphSetup.exe installiert ab dann automatisch diese Version.
+
+
+WO GLYPH SEINE DATEN HAT
+------------------------
+Programm:       %LOCALAPPDATA%\Programs\glyph
+Einstellungen,  %USERPROFILE%\.glyph   (settings.ini, cache\, custom\ = gescannte
+Cache, Scans:                           Wallpaper, original\ = dein Hintergrund und
+                                        Sperrbildschirm von vorher, glyphd.log)
+Autostart:      Aufgabenplanung, Aufgabe "glyph" (bei Anmeldung)
+
+
+MIT CLAUDE WEITERMACHEN
+-----------------------
+Diesen Ordner in Claude öffnen und sagen, was du ändern willst.
+CLAUDE.md enthält die technischen Notizen für Claude.
