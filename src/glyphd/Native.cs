@@ -67,6 +67,7 @@ static unsafe class N
     [DllImport(G)] public static extern bool SetPixelFormat(IntPtr dc, int f, ref PFD p);
     [DllImport(G)] public static extern bool SwapBuffers(IntPtr dc);
     [DllImport(G)] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport(G)] public static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint rop);
     [DllImport(G)] public static extern bool DeleteDC(IntPtr dc);
     [DllImport(G)] public static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO bi, uint usage, out IntPtr bits, IntPtr sec, uint off);
     [DllImport(G)] public static extern IntPtr CreateBitmap(int w, int h, uint planes, uint bpp, IntPtr bits);

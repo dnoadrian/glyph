@@ -134,6 +134,7 @@ sealed unsafe class WallpaperHost
         double now = clock.Elapsed.TotalSeconds;
         bool guarding = now < guardUntil;
         if (guarding || now - lastCheck > 0.25) { lastCheck = now; KeepAttached(now, guarding); }
+        Watch(now);
         double dt = Math.Clamp(now - lastTick, 0, 0.25);
         lastTick = now;
 
@@ -246,6 +247,11 @@ sealed unsafe class WallpaperHost
         }
 
         IntPtr progman = N.FindWindow("Progman", null);
+        // The message every live wallpaper sends first (0x052C): explorer prepares the desktop for a
+        // window behind the icons. On Windows 11 it is also what makes explorer show such a window live;
+        // without it the window is only redrawn now and then (e.g. in task view). Sent once per window.
+        N.SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)1, 0x2 /*ABORTIFHUNG*/, 1000, out _);
+        N.SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0x2, 1000, out _);
 
         if (N.HasExStyle(progman, 0x200000 /*NOREDIRECTIONBITMAP*/))
         {
@@ -260,9 +266,6 @@ sealed unsafe class WallpaperHost
         }
         else
         {
-            // classic desktop: ask explorer for the WorkerW behind the icons (the usual 0x052C message)
-            N.SendMessageTimeout(progman, 0x052C, (IntPtr)0xD, (IntPtr)1, 0, 1000, out _);
-            N.SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 1000, out _);
             // classic desktop: the WorkerW sibling behind the window that holds the icons
             IntPtr worker = IntPtr.Zero;
             N.EnumWindows((top, l) =>
@@ -279,7 +282,7 @@ sealed unsafe class WallpaperHost
         }
 
         dc = N.GetDC(hwnd);
-        var pfd = new N.PFD { nSize = (ushort)Marshal.SizeOf<N.PFD>(), nVersion = 1, dwFlags = 0x4 | 0x20 | 0x1, cColorBits = 32 };
+        var pfd = new N.PFD { nSize = (ushort)Marshal.SizeOf<N.PFD>(), nVersion = 1, dwFlags = 0x4 | 0x20 | 0x1 | 0x8000 /*SUPPORT_COMPOSITION: drawn through the desktop compositor*/, cColorBits = 32 };
         N.SetPixelFormat(dc, N.ChoosePixelFormat(dc, ref pfd), ref pfd);
         rc = N.wglCreateContext(dc);
         N.wglMakeCurrent(dc, rc);
@@ -294,7 +297,7 @@ sealed unsafe class WallpaperHost
     {
         if (rc != IntPtr.Zero) { N.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero); N.wglDeleteContext(rc); rc = IntPtr.Zero; }
         if (hwnd != IntPtr.Zero) { if (dc != IntPtr.Zero) N.ReleaseDC(hwnd, dc); N.DestroyWindow(hwnd); }
-        hwnd = IntPtr.Zero; dc = IntPtr.Zero; curA = curB = -1; loc.Clear();
+        hwnd = IntPtr.Zero; dc = IntPtr.Zero; curA = curB = -1; loc.Clear(); framesInWindow = 0;
     }
 
     int U(string n) { if (!loc.TryGetValue(n, out var l)) loc[n] = l = GL.Loc(prog, n); return l; }
@@ -434,8 +437,65 @@ sealed unsafe class WallpaperHost
         GL.glDrawArrays(GL.TRIANGLES, 0, 3);
         if (!Hidden && CurrentLook != snapshotKey)
             try { WriteSnapshot(); } catch (Exception e) { Daemon.Log("still: " + e.Message); snapshotKey = CurrentLook; }
+        if (watchGl < 0 && clock.Elapsed.TotalSeconds >= nextWatch) { watchGl = SampleGl(); watchAt = clock.Elapsed.TotalSeconds + 0.3; }
         N.SwapBuffers(dc);
         needsDraw = false;
         FramesDrawn++;
+        // right after the window came up: make the compositor take a fresh look at it once (what
+        // task view does by accident), so the very first frames already show
+        if (++framesInWindow == 3) N.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20 | 0x4000 /*NOSIZE NOMOVE NOZORDER NOACTIVATE FRAMECHANGED ASYNC*/);
+    }
+
+    // ---------- watchdog: does Windows really show what glyph draws? ----------
+    // Now and then the driver hands the frames past the desktop compositor and the screen keeps showing an
+    // empty window (until something forces a redraw, like task view). Every 3 s a 32 x 32 patch in the
+    // middle is read twice: as drawn (before the swap) and as the window holds it (after). Drawn bright but
+    // shown black twice in a row: the window is built again.
+    const int Patch = 32;
+    double nextWatch = 3, watchAt;
+    float watchGl = -1;
+    int watchMisses, watchLogged, framesInWindow;
+
+    float SampleGl()
+    {
+        var px = stackalloc byte[Patch * Patch * 4];
+        GL.glPixelStorei(GL.PACK_ALIGNMENT, 4);
+        GL.glReadBuffer(GL.BACK);
+        GL.glReadPixels(W / 2 - Patch / 2, 1 + H / 2 - Patch / 2, Patch, Patch, GL.RGBA, GL.UNSIGNED_BYTE, px);
+        return Average(px, 4);
+    }
+
+    float SampleWindow()
+    {
+        var bi = new N.BITMAPINFO { h = new N.BITMAPINFOHEADER { biSize = 40, biWidth = Patch, biHeight = -Patch, biPlanes = 1, biBitCount = 32 } };
+        IntPtr wdc = N.GetDC(hwnd), mem = N.CreateCompatibleDC(wdc);
+        IntPtr bmp = N.CreateDIBSection(mem, ref bi, 0, out IntPtr bits, IntPtr.Zero, 0), old = N.SelectObject(mem, bmp);
+        // window rows run top-down and the window is one row taller than the screen
+        N.BitBlt(mem, 0, 0, Patch, Patch, wdc, W / 2 - Patch / 2, H / 2 - Patch / 2, 0x00CC0020);
+        float v = Average((byte*)bits, 4);
+        N.SelectObject(mem, old); N.DeleteObject(bmp); N.DeleteDC(mem); N.ReleaseDC(hwnd, wdc);
+        return v;
+    }
+
+    static float Average(byte* p, int step)
+    {
+        long s = 0;
+        for (int i = 0; i < Patch * Patch; i++) s += p[i * step] + p[i * step + 1] + p[i * step + 2];
+        return s / (Patch * Patch * 3f);
+    }
+
+    void Watch(double now)
+    {
+        if (watchGl < 0 || now < watchAt || hwnd == IntPtr.Zero) return;
+        float shown = SampleWindow(), drawn = watchGl;
+        watchGl = -1; nextWatch = now + 3;
+        if (watchLogged++ < 3) Daemon.Log($"watch: drawn {drawn:0.0}, shown {shown:0.0}");
+        if (drawn > 12 && shown < 2) watchMisses++; else watchMisses = 0;
+        if (watchMisses >= 2)
+        {
+            Daemon.Log($"window shows nothing (drawn {drawn:0}, shown {shown:0}): building it again");
+            watchMisses = 0;
+            DestroyWindow();
+        }
     }
 }

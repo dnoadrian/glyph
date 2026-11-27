@@ -22,7 +22,10 @@ github.com/dnoadrian/glyph (public); the setup's updater reads its releases.
   - The window is H+1 tall so NVIDIA does not promote it to fullscreen, which would hide the taskbar.
   - KeepAttached() runs once a second and repairs the z-order or rebuilds the window after a virtual
     desktop switch or an explorer restart.
-  - CreateWindow() waits until Progman and DefView exist (needed for early logon).
+  - CreateWindow() waits until Progman and DefView exist (needed for early logon), sends the 0x052C
+    message every live wallpaper sends (without it explorer may not show the window live) and uses
+    PFD_SUPPORT_COMPOSITION. A watchdog compares a 32x32 patch as drawn and as the window holds it
+    every 3 s and rebuilds the window if it stays black (seen once: frames only showed in task view).
   - The tray icon is re-added until Shell_NotifyIcon succeeds.
   - IPC: pipe "glyph.ipc". Mutex: Local\glyph.daemon. Autostart: scheduled task "glyph" at logon.
     The Run key is not used because Windows skipped it on the user's PC.
